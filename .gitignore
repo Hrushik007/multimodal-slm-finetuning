@@ -15,8 +15,8 @@ env/
 .ipynb_checkpoints/
 
 # Model outputs (large files — don't commit)
-chartqa-qwen2vl-2b-lora/
-chartqa-qwen2vl-2b-merged/
+chartqa-smolvlm-lora/
+chartqa-smolvlm-merged/
 *.safetensors
 *.bin
 *.pt

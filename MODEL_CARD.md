@@ -1,26 +1,26 @@
 ---
 license: apache-2.0
-base_model: Qwen/Qwen2-VL-2B-Instruct
+base_model: HuggingFaceTB/SmolVLM-Instruct
 datasets:
   - HuggingFaceM4/ChartQA
 tags:
   - chart-qa
   - visual-question-answering
   - multimodal
-  - qwen2-vl
+  - smolvlm
   - qlora
   - fine-tuned
 pipeline_tag: image-text-to-text
 ---
 
-# Qwen2-VL-2B Fine-Tuned on ChartQA
+# SmolVLM Fine-Tuned on ChartQA
 
-This model is a fine-tuned version of [Qwen2-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct) trained on the [ChartQA](https://huggingface.co/datasets/HuggingFaceM4/ChartQA) dataset. It answers natural language questions about chart and graph images.
+This model is a fine-tuned version of [SmolVLM-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-Instruct) (2.2B) trained on the [ChartQA](https://huggingface.co/datasets/HuggingFaceM4/ChartQA) dataset. It answers natural language questions about chart and graph images.
 
 ## Model Description
 
-- **Base Model**: Qwen2-VL-2B-Instruct (2B parameters)
-- **Fine-Tuning Method**: QLoRA (4-bit NF4 quantization + LoRA adapters, rank 64)
+- **Base Model**: SmolVLM-Instruct (2.2B parameters — SigLIP vision encoder + SmolLM2-1.7B language backbone)
+- **Fine-Tuning Method**: QLoRA (4-bit NF4 quantization + LoRA adapters, rank 32, language model only)
 - **Dataset**: ChartQA (28,299 chart-image Q&A pairs)
 - **Task**: Visual Question Answering on charts and graphs
 - **Training Hardware**: NVIDIA T4 GPU (16GB VRAM)
@@ -30,20 +30,20 @@ This model is a fine-tuned version of [Qwen2-VL-2B-Instruct](https://huggingface
 ### Install Dependencies
 
 ```bash
-pip install transformers accelerate peft bitsandbytes qwen-vl-utils pillow
+pip install transformers>=4.46.0 accelerate peft bitsandbytes pillow
 ```
 
 ### Load and Run Inference
 
 ```python
 import torch
-from transformers import Qwen2VLForConditionalGeneration, Qwen2VLProcessor, BitsAndBytesConfig
+from transformers import AutoModelForVision2Seq, AutoProcessor, BitsAndBytesConfig
 from PIL import Image
 
-MODEL_ID = "YOUR_HF_USERNAME/Qwen2-VL-2B-ChartQA"  # <-- Change this
+MODEL_ID = "YOUR_HF_USERNAME/SmolVLM-ChartQA"  # <-- Change this
 
-# Load model in 4-bit for efficient inference
-model = Qwen2VLForConditionalGeneration.from_pretrained(
+# Load model in 4-bit (~2 GB VRAM)
+model = AutoModelForVision2Seq.from_pretrained(
     MODEL_ID,
     quantization_config=BitsAndBytesConfig(
         load_in_4bit=True,
@@ -52,25 +52,24 @@ model = Qwen2VLForConditionalGeneration.from_pretrained(
     ),
     device_map="auto",
 )
-processor = Qwen2VLProcessor.from_pretrained(MODEL_ID)
+processor = AutoProcessor.from_pretrained(MODEL_ID)
+processor.image_processor.do_image_splitting = False  # Must match training
 
 # Prepare input
 image = Image.open("your_chart.png").convert("RGB")
 question = "What is the highest value shown in this chart?"
 
-SYSTEM_PROMPT = (
-    "You are a chart analysis assistant. Given a chart image and a question about it, "
-    "provide a concise and accurate answer. Answer with just the value, label, or "
-    "yes/no as appropriate. Do not write full sentences unless necessary."
+INSTRUCTION = (
+    "Look at this chart image and answer the following question with a short, "
+    "concise answer (a number, label, or yes/no). "
 )
 
 messages = [
-    {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
     {
         "role": "user",
         "content": [
-            {"type": "image", "image": image},
-            {"type": "text", "text": question}
+            {"type": "image"},
+            {"type": "text", "text": INSTRUCTION + question}
         ]
     }
 ]
@@ -91,15 +90,15 @@ print(f"Answer: {answer}")
 If you prefer to load the base model and merge adapters at runtime:
 
 ```python
-from transformers import Qwen2VLForConditionalGeneration, Qwen2VLProcessor
+from transformers import AutoModelForVision2Seq, AutoProcessor
 from peft import PeftModel
 import torch
 
-BASE_MODEL_ID = "Qwen/Qwen2-VL-2B-Instruct"
-ADAPTER_ID = "YOUR_HF_USERNAME/Qwen2-VL-2B-ChartQA-LoRA"  # <-- Change this
+BASE_MODEL_ID = "HuggingFaceTB/SmolVLM-Instruct"
+ADAPTER_ID = "YOUR_HF_USERNAME/SmolVLM-ChartQA-LoRA"  # <-- Change this
 
 # Load base model
-base_model = Qwen2VLForConditionalGeneration.from_pretrained(
+base_model = AutoModelForVision2Seq.from_pretrained(
     BASE_MODEL_ID, torch_dtype=torch.float16, device_map="auto"
 )
 
@@ -107,7 +106,8 @@ base_model = Qwen2VLForConditionalGeneration.from_pretrained(
 model = PeftModel.from_pretrained(base_model, ADAPTER_ID)
 model = model.merge_and_unload()  # Fuses adapter weights into base model
 
-processor = Qwen2VLProcessor.from_pretrained(BASE_MODEL_ID)
+processor = AutoProcessor.from_pretrained(BASE_MODEL_ID)
+processor.image_processor.do_image_splitting = False  # Must match training
 # ...run inference as above...
 ```
 
@@ -117,24 +117,24 @@ processor = Qwen2VLProcessor.from_pretrained(BASE_MODEL_ID)
 
 | Parameter | Value | Rationale |
 |-----------|-------|-----------|
-| LoRA rank (r) | 64 | Balances expressiveness and memory for vision-language tasks |
-| LoRA alpha | 128 | 2x rank scaling convention for stable training |
+| LoRA rank (r) | 32 | Good expressiveness for chart-domain adaptation |
+| LoRA alpha | 64 | 2x rank scaling convention for stable training |
 | LoRA dropout | 0.05 | Light regularization |
-| Target modules | All linear layers | Adapts vision encoder + cross-attention + language decoder |
+| Target modules | Language model linears only | Vision encoder (SigLIP) frozen; pre-trained features already strong |
 | Quantization | 4-bit NF4 + double quant | Fits T4 VRAM; NF4 optimal for normally-distributed weights |
 | Learning rate | 2e-4 | Standard for QLoRA fine-tuning |
-| Batch size | 4 (effective 8) | Max for T4; gradient accumulation of 2 for stability |
+| Batch size | 4 (effective 16) | Fixed image tokens = predictable memory; grad accumulation of 4 |
 | Epochs | 1 | Sufficient for LoRA on 28K examples; avoids overfitting |
 | Optimizer | Paged AdamW 8-bit | Memory-efficient optimizer with CPU paging |
 | LR scheduler | Cosine with 3% warmup | Smooth decay with stabilized start |
-| Max sequence length | 1024 | Covers all ChartQA examples with margin |
+| Max sequence length | 512 | Covers all ChartQA examples with margin |
 | Precision | BF16 | Better numerical stability than FP16 |
 
 ### Training Infrastructure
 
 - **Hardware**: NVIDIA T4 (16GB VRAM)
-- **Training time**: ~2-4 hours (5K samples) / ~10-16 hours (full dataset)
-- **Peak VRAM**: ~10-12 GB
+- **Training time**: ~2-3 hours (5K samples) / ~8-14 hours (full dataset)
+- **Peak VRAM**: ~8-10 GB
 - **Library stack**: Transformers + PEFT + TRL + BitsAndBytes
 
 ### Dataset
@@ -153,7 +153,7 @@ Answer types include numeric values, yes/no, category labels, and proper nouns.
 
 | Precision | VRAM |
 |-----------|------|
-| 4-bit (recommended) | ~2.5 GB |
+| 4-bit (recommended) | ~2 GB |
 | FP16 | ~4.5 GB |
 
 ## Intended Use
@@ -187,10 +187,10 @@ If you use this model, please cite the original works:
   year={2022}
 }
 
-@article{wang2024qwen2vl,
-  title={Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution},
-  author={Wang, Peng and Bai, Shuai and Tan, Sinan and others},
-  journal={arXiv preprint arXiv:2409.12191},
-  year={2024}
+@article{allal2025smolvlm,
+  title={SmolVLM: Redefining small and efficient multimodal models},
+  author={Allal, Loubna Ben and others},
+  journal={arXiv preprint arXiv:2504.05299},
+  year={2025}
 }
 ```

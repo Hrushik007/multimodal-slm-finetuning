@@ -1,6 +1,6 @@
-# Qwen2-VL-2B Fine-Tuned on ChartQA
+# SmolVLM Fine-Tuned on ChartQA
 
-Multimodal fine-tuning of [Qwen2-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct) on the [ChartQA](https://huggingface.co/datasets/HuggingFaceM4/ChartQA) dataset using QLoRA. The model answers natural language questions about chart and graph images.
+Multimodal fine-tuning of [SmolVLM-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-Instruct) (2.2B) on the [ChartQA](https://huggingface.co/datasets/HuggingFaceM4/ChartQA) dataset using QLoRA. The model answers natural language questions about chart and graph images.
 
 ## Table of Contents
 
@@ -19,7 +19,7 @@ Multimodal fine-tuning of [Qwen2-VL-2B-Instruct](https://huggingface.co/Qwen/Qwe
 This project fine-tunes a Small Language Model (SLM) for chart question answering. Given a chart image and a question, the model produces a concise answer (a value, label, or yes/no).
 
 **Key Highlights:**
-- **Model**: Qwen2-VL-2B-Instruct (2 billion parameters)
+- **Model**: SmolVLM-Instruct (2.2B parameters) — fixed image resolution, no OOM surprises
 - **Method**: QLoRA (4-bit quantization + LoRA adapters)
 - **Dataset**: ChartQA — 28,299 training examples of chart images with Q&A pairs
 - **Hardware**: Runs entirely on a single NVIDIA T4 GPU (16GB VRAM)
@@ -30,20 +30,20 @@ This project fine-tunes a Small Language Model (SLM) for chart question answerin
 ### Install Dependencies
 
 ```bash
-pip install transformers accelerate peft bitsandbytes qwen-vl-utils pillow datasets
+pip install transformers>=4.46.0 accelerate peft bitsandbytes pillow datasets
 ```
 
 ### Run Inference (Full Merged Model)
 
 ```python
 import torch
-from transformers import Qwen2VLForConditionalGeneration, Qwen2VLProcessor, BitsAndBytesConfig
+from transformers import AutoModelForVision2Seq, AutoProcessor, BitsAndBytesConfig
 from PIL import Image
 
-# Load model (4-bit quantization for low memory usage)
-MODEL_ID = "YOUR_HF_USERNAME/Qwen2-VL-2B-ChartQA"  # <-- Change this
+MODEL_ID = "YOUR_HF_USERNAME/SmolVLM-ChartQA"  # <-- Change this
 
-model = Qwen2VLForConditionalGeneration.from_pretrained(
+# Load model in 4-bit for low memory usage (~2 GB VRAM)
+model = AutoModelForVision2Seq.from_pretrained(
     MODEL_ID,
     quantization_config=BitsAndBytesConfig(
         load_in_4bit=True,
@@ -52,22 +52,24 @@ model = Qwen2VLForConditionalGeneration.from_pretrained(
     ),
     device_map="auto",
 )
-processor = Qwen2VLProcessor.from_pretrained(MODEL_ID)
+processor = AutoProcessor.from_pretrained(MODEL_ID)
+processor.image_processor.do_image_splitting = False  # Must match training
 
 # Prepare input
 image = Image.open("your_chart.png").convert("RGB")
 question = "What is the highest value shown in this chart?"
 
+INSTRUCTION = (
+    "Look at this chart image and answer the following question with a short, "
+    "concise answer (a number, label, or yes/no). "
+)
+
 messages = [
-    {
-        "role": "system",
-        "content": [{"type": "text", "text": "You are a chart analysis assistant. Given a chart image and a question about it, provide a concise and accurate answer."}]
-    },
     {
         "role": "user",
         "content": [
-            {"type": "image", "image": image},
-            {"type": "text", "text": question}
+            {"type": "image"},
+            {"type": "text", "text": INSTRUCTION + question}
         ]
     }
 ]
@@ -87,15 +89,15 @@ print(f"Answer: {answer}")
 ### Run Inference (LoRA Adapters)
 
 ```python
-from transformers import Qwen2VLForConditionalGeneration, Qwen2VLProcessor
+from transformers import AutoModelForVision2Seq, AutoProcessor
 from peft import PeftModel
 import torch
 
-BASE_MODEL_ID = "Qwen/Qwen2-VL-2B-Instruct"
-ADAPTER_ID = "YOUR_HF_USERNAME/Qwen2-VL-2B-ChartQA-LoRA"  # <-- Change this
+BASE_MODEL_ID = "HuggingFaceTB/SmolVLM-Instruct"
+ADAPTER_ID = "YOUR_HF_USERNAME/SmolVLM-ChartQA-LoRA"  # <-- Change this
 
 # Step 1: Load base model
-base_model = Qwen2VLForConditionalGeneration.from_pretrained(
+base_model = AutoModelForVision2Seq.from_pretrained(
     BASE_MODEL_ID, torch_dtype=torch.float16, device_map="auto"
 )
 
@@ -104,7 +106,8 @@ model = PeftModel.from_pretrained(base_model, ADAPTER_ID)
 model = model.merge_and_unload()
 
 # Step 3: Load processor and run inference (same as above)
-processor = Qwen2VLProcessor.from_pretrained(BASE_MODEL_ID)
+processor = AutoProcessor.from_pretrained(BASE_MODEL_ID)
+processor.image_processor.do_image_splitting = False  # Must match training
 # ...use ask_chart() or the code above...
 ```
 
@@ -139,48 +142,50 @@ Prime-Time/
 
 Every major decision is documented here and in the training notebook.
 
-### Model: Qwen2-VL-2B-Instruct
+### Model: SmolVLM-Instruct (2.2B)
 
-| Criteria | Why Qwen2-VL-2B |
-|----------|-----------------|
-| **Size** | 2B params — a true SLM that fits on T4 with room for training |
-| **Architecture** | Native vision-language model (not a bolted-on vision encoder) |
-| **Chart understanding** | Qwen2-VL series has strong baseline on document/chart tasks |
-| **Ecosystem** | First-class HuggingFace support; works with PEFT, TRL, BitsAndBytes |
+| Criteria | Why SmolVLM-Instruct |
+|----------|---------------------|
+| **Size** | 2.2B params — a true SLM that fits on T4 with room for batch training |
+| **Image handling** | Fixed 384×384 resolution via SigLIP → predictable vision token count → no OOM |
+| **Architecture** | SigLIP vision encoder + SmolLM2-1.7B language backbone + MLP connector |
+| **Ecosystem** | Built by HuggingFace; first-class support for PEFT, TRL, BitsAndBytes |
+| **vs Qwen2-VL** | Qwen2-VL uses dynamic image tokenization that causes OOM on T4; SmolVLM's fixed resolution avoids this entirely |
 
 ### Fine-Tuning: QLoRA (4-bit NF4 + LoRA)
 
 | Parameter | Value | Rationale |
 |-----------|-------|-----------|
-| **Quantization** | 4-bit NF4 | Reduces base model VRAM from ~8GB to ~3GB; NF4 is optimal for normally-distributed weights |
+| **Quantization** | 4-bit NF4 | Reduces base model VRAM from ~5GB to ~2GB; NF4 is optimal for normally-distributed weights |
 | **Double quantization** | Enabled | Quantizes the quantization constants; saves ~0.4GB extra |
-| **LoRA rank (r)** | 64 | Sweet spot for vision-language tasks; trains ~1.5% of params |
+| **Image splitting** | Disabled (`do_image_splitting=False`) | SmolVLM defaults to splitting images into sub-images, causing a shape mismatch with `apply_chat_template`'s fixed `<image>` token count. Disabled for deterministic token counts; charts don't need sub-image splitting |
+| **LoRA rank (r)** | 64 | Higher capacity for learning chart-specific patterns on T4 |
 | **LoRA alpha** | 128 (2×r) | Standard scaling convention; effective LR multiplier = alpha/r = 2 |
 | **LoRA dropout** | 0.05 | Light regularization without significant information loss |
-| **Target modules** | All linear layers | Charts need adaptation in vision encoder + cross-attention + language decoder |
-| **Bias** | None | Standard for LoRA; biases are tiny and don't benefit from adaptation |
+| **Target modules** | Language model linears only | Vision encoder (SigLIP) frozen — its pre-trained features already extract chart elements well; adapter training targets language decoder's answer generation |
+| **Bias** | None | Standard for LoRA; biases don't benefit from adaptation |
 
 ### Training Hyperparameters
 
 | Parameter | Value | Rationale |
 |-----------|-------|-----------|
-| **Epochs** | 1 | 28K examples × 1 epoch is sufficient for LoRA; more risks overfitting |
-| **Batch size** | 4 per device | Max that fits T4 VRAM alongside model + optimizer states |
-| **Grad accumulation** | 2 steps | Effective batch size = 8; larger batches = smoother gradient estimates |
-| **Learning rate** | 2e-4 | Standard for QLoRA; high enough for LoRA params, low enough for stability |
+| **Epochs** | 2 | Full 28K dataset × 2 epochs for thorough chart pattern learning |
+| **Batch size** | 4 per device | Fixed image resolution means predictable memory — batch 4 fits T4 comfortably |
+| **Grad accumulation** | 4 steps | Effective batch size = 16; smooth gradient estimates |
+| **Learning rate** | 1e-4 | Slightly lower than standard 2e-4 for longer training (2 epochs × 28K) |
 | **LR scheduler** | Cosine | Smooth decay; standard for fine-tuning |
-| **Warmup** | 3% of steps | ~100 steps of ramp-up to prevent early instability |
+| **Warmup** | 3% of steps | ~20 steps of ramp-up to prevent early instability |
 | **Optimizer** | Paged AdamW 8-bit | 8-bit optimizer saves ~50% optimizer memory; paging prevents OOM |
 | **Weight decay** | 0.01 | Mild L2 regularization |
-| **Max seq length** | 1024 tokens | ChartQA answers are short; 1024 covers all examples with margin |
-| **Precision** | BF16 | More numerically stable than FP16; native support on recent GPUs |
+| **Max seq length** | 512 tokens | ChartQA answers are short; 512 covers all examples with margin |
+| **Precision** | BF16 | More numerically stable than FP16 |
 | **Gradient checkpointing** | Enabled | Trades compute for ~40% VRAM savings |
 
 ### Dataset: ChartQA
 
 | Property | Value |
 |----------|-------|
-| **Train split** | 28,299 examples (subsampled to 5,000 for faster T4 training) |
+| **Train split** | 28,299 examples (full dataset) |
 | **Validation** | 1,920 examples (500 used during training) |
 | **Test** | 2,500 examples |
 | **Columns** | image (PIL), query (string), label (list[string]) |
@@ -192,18 +197,17 @@ Every major decision is documented here and in the training notebook.
 
 | Component | VRAM Usage |
 |-----------|-----------|
-| Base model (4-bit) | ~3.0 GB |
-| LoRA adapters | ~0.5 GB |
-| Optimizer states (8-bit) | ~1.0 GB |
-| Activations + gradients | ~6-8 GB |
-| **Total** | **~10-12 GB** |
+| Base model (4-bit) | ~2.0 GB |
+| LoRA adapters (r=64, LM only) | ~0.4 GB |
+| Optimizer states (8-bit) | ~0.8 GB |
+| Activations + gradients | ~5-7 GB |
+| **Total** | **~9-11 GB** |
 
 ### Training Time Estimates (T4)
 
 | Dataset Size | Approximate Time |
 |-------------|-----------------|
-| 5,000 samples (default) | ~2-4 hours |
-| 28,299 samples (full) | ~10-16 hours |
+| 28,299 samples × 2 epochs | ~16-24 hours |
 
 ## Inference Guide
 
@@ -217,8 +221,8 @@ See `notebooks/inference.ipynb` for detailed examples covering:
 
 | Method | VRAM (4-bit) | VRAM (FP16) |
 |--------|-------------|-------------|
-| Merged model | ~2.5 GB | ~4.5 GB |
-| Adapter model | ~2.5 GB | ~4.5 GB |
+| Merged model | ~2 GB | ~4.5 GB |
+| Adapter model | ~4.5 GB (merge requires FP16) | ~4.5 GB |
 
 ## Running on Kaggle
 
@@ -237,8 +241,8 @@ After training, two repositories are created on Hugging Face:
 
 | Repository | Contents |
 |-----------|----------|
-| `YOUR_HF_USERNAME/Qwen2-VL-2B-ChartQA` | Full merged model (recommended) |
-| `YOUR_HF_USERNAME/Qwen2-VL-2B-ChartQA-LoRA` | LoRA adapters only |
+| `YOUR_HF_USERNAME/SmolVLM-ChartQA` | Full merged model (recommended) |
+| `YOUR_HF_USERNAME/SmolVLM-ChartQA-LoRA` | LoRA adapters only |
 
 See `MODEL_CARD.md` for the Hugging Face model page README template.
 
@@ -257,16 +261,16 @@ pip install -r requirements.txt
 Or install directly:
 
 ```bash
-pip install transformers accelerate peft trl bitsandbytes qwen-vl-utils pillow datasets huggingface_hub
+pip install transformers>=4.46.0 accelerate peft trl bitsandbytes pillow datasets huggingface_hub
 ```
 
 ## License
 
-This project fine-tunes the [Qwen2-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct) model (Apache 2.0) on the [ChartQA](https://huggingface.co/datasets/HuggingFaceM4/ChartQA) dataset (GPL-3.0).
+This project fine-tunes the [SmolVLM-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-Instruct) model (Apache 2.0) on the [ChartQA](https://huggingface.co/datasets/HuggingFaceM4/ChartQA) dataset (GPL-3.0).
 
 ## Acknowledgments
 
-- [Qwen2-VL](https://github.com/QwenLM/Qwen2-VL) by Alibaba Cloud
+- [SmolVLM](https://huggingface.co/HuggingFaceTB/SmolVLM-Instruct) by Hugging Face
 - [ChartQA](https://arxiv.org/abs/2203.10244) by Ahmed Masry et al.
 - [PEFT](https://github.com/huggingface/peft) and [TRL](https://github.com/huggingface/trl) by Hugging Face
 - [BitsAndBytes](https://github.com/TimDettmers/bitsandbytes) by Tim Dettmers
